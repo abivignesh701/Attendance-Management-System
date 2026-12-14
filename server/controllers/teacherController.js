@@ -1,19 +1,18 @@
-import User from '../models/User.js';
-import Teacher from '../models/Teacher.js';
-import ClassModel from '../models/Class.js';
-import Department from '../models/Department.js';
+import {
+  generateId,
+  getStore,
+  populateTeacher,
+} from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 export const getTeachers = asyncHandler(async (req, res) => {
   const { departmentId, search } = req.query;
-  const filter = {};
-  if (departmentId) filter.department = departmentId;
+  const store = getStore();
 
-  let teachers = await Teacher.find(filter)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .sort({ createdAt: -1 });
+  let teachers = store.teachers
+    .filter((t) => !departmentId || t.department === departmentId)
+    .map(populateTeacher);
 
   if (search && search.trim()) {
     const term = search.trim().toLowerCase();
@@ -25,17 +24,10 @@ export const getTeachers = asyncHandler(async (req, res) => {
     );
   }
 
-  const withClasses = await Promise.all(
-    teachers.map(async (t) => {
-      const classes = await ClassModel.find({ teacher: t._id }).select('name code semester');
-      return { ...t.toObject(), assignedClasses: classes };
-    })
-  );
-
   res.status(200).json({
     success: true,
-    count: withClasses.length,
-    teachers: withClasses,
+    count: teachers.length,
+    teachers,
   });
 });
 
@@ -46,111 +38,121 @@ export const createTeacher = asyncHandler(async (req, res) => {
     throw new AppError('Name, email, password, employee ID, and department are required.', 400);
   }
 
-  const dept = await Department.findById(departmentId);
+  const store = getStore();
+  const dept = store.departments.find((d) => d._id === departmentId);
   if (!dept) {
     throw new AppError('Selected department not found.', 404);
   }
 
   const normalizedEmail = String(email).trim().toLowerCase();
-  if (await User.exists({ email: normalizedEmail })) {
+  if (store.users.some((u) => u.email === normalizedEmail)) {
     throw new AppError('A user with this email already exists.', 409);
   }
 
   const normalizedEmpId = String(employeeId).trim().toUpperCase();
-  if (await Teacher.exists({ employeeId: normalizedEmpId })) {
-    throw new AppError('A teacher with this employee ID already exists.', 409);
+  if (store.teachers.some((t) => t.employeeId === normalizedEmpId)) {
+    throw new AppError('Employee ID already exists.', 409);
   }
 
-  const user = await User.create({
+  const nowIso = new Date().toISOString();
+  const user = {
+    _id: generateId('usr'),
     name: String(name).trim(),
     email: normalizedEmail,
     password: String(password),
     role: 'teacher',
-  });
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.users.push(user);
 
-  let teacher;
-  try {
-    teacher = await Teacher.create({
-      user: user._id,
-      employeeId: normalizedEmpId,
-      department: departmentId,
-      phone: phone ? String(phone).trim() : '',
-      specialization: specialization ? String(specialization).trim() : '',
-    });
-  } catch (err) {
-    await User.deleteOne({ _id: user._id });
-    throw err;
-  }
-
-  const populated = await Teacher.findById(teacher._id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code');
+  const teacher = {
+    _id: generateId('tch'),
+    user: user._id,
+    employeeId: normalizedEmpId,
+    department: departmentId,
+    phone: phone ? String(phone).trim() : '',
+    specialization: specialization ? String(specialization).trim() : '',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.teachers.push(teacher);
 
   res.status(201).json({
     success: true,
     message: 'Teacher created successfully.',
-    teacher: populated,
+    teacher: populateTeacher(teacher),
   });
 });
 
 export const updateTeacher = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, email, employeeId, departmentId, phone, specialization, isActive, password } = req.body;
+  const { name, email, employeeId, departmentId, phone, specialization, isActive } = req.body;
+  const store = getStore();
 
-  const teacher = await Teacher.findById(id);
+  const teacher = store.teachers.find((t) => t._id === id);
   if (!teacher) {
     throw new AppError('Teacher not found.', 404);
   }
 
-  const user = await User.findById(teacher.user).select('+password');
-  if (!user) {
-    throw new AppError('Linked user account not found.', 404);
-  }
-
   if (departmentId) {
-    const dept = await Department.findById(departmentId);
-    if (!dept) throw new AppError('Selected department not found.', 404);
+    const dept = store.departments.find((d) => d._id === departmentId);
+    if (!dept) throw new AppError('Department not found.', 404);
     teacher.department = departmentId;
   }
 
-  if (name !== undefined) user.name = String(name).trim();
-  if (email !== undefined) user.email = String(email).trim().toLowerCase();
-  if (isActive !== undefined) user.isActive = Boolean(isActive);
-  if (password && String(password).trim().length > 0) {
-    if (String(password).trim().length < 6) {
-      throw new AppError('Password must be at least 6 characters.', 400);
+  const user = store.users.find((u) => u._id === teacher.user);
+  if (user) {
+    if (name !== undefined) user.name = String(name).trim();
+    if (email !== undefined) {
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const dup = store.users.find((u) => u.email === normalizedEmail && u._id !== user._id);
+      if (dup) throw new AppError('Email is already in use by another account.', 409);
+      user.email = normalizedEmail;
     }
-    user.password = String(password);
+    if (isActive !== undefined) user.isActive = Boolean(isActive);
+    user.updatedAt = new Date().toISOString();
   }
 
-  if (employeeId !== undefined) teacher.employeeId = String(employeeId).trim().toUpperCase();
+  if (employeeId !== undefined) {
+    const normalizedEmpId = String(employeeId).trim().toUpperCase();
+    const dupEmp = store.teachers.find((t) => t.employeeId === normalizedEmpId && t._id !== id);
+    if (dupEmp) throw new AppError('Employee ID already exists.', 409);
+    teacher.employeeId = normalizedEmpId;
+  }
   if (phone !== undefined) teacher.phone = String(phone).trim();
   if (specialization !== undefined) teacher.specialization = String(specialization).trim();
-
-  await user.save();
-  await teacher.save();
-
-  const populated = await Teacher.findById(teacher._id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code');
+  teacher.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
     message: 'Teacher updated successfully.',
-    teacher: populated,
+    teacher: populateTeacher(teacher),
   });
 });
 
 export const deleteTeacher = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const teacher = await Teacher.findById(id);
-  if (!teacher) {
+  const store = getStore();
+
+  const idx = store.teachers.findIndex((t) => t._id === id);
+  if (idx === -1) {
     throw new AppError('Teacher not found.', 404);
   }
 
-  await ClassModel.updateMany({ teacher: teacher._id }, { $set: { teacher: null } });
-  await Teacher.deleteOne({ _id: teacher._id });
-  await User.deleteOne({ _id: teacher.user });
+  const teacher = store.teachers[idx];
+  store.classes.forEach((cls) => {
+    if (cls.teacher === teacher._id) {
+      cls.teacher = null;
+      cls.updatedAt = new Date().toISOString();
+    }
+  });
+
+  store.teachers.splice(idx, 1);
+  const userIdx = store.users.findIndex((u) => u._id === teacher.user);
+  if (userIdx !== -1) store.users.splice(userIdx, 1);
 
   res.status(200).json({
     success: true,

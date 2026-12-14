@@ -1,6 +1,11 @@
-import User from '../models/User.js';
-import Teacher from '../models/Teacher.js';
-import Student from '../models/Student.js';
+import {
+  generateId,
+  getStore,
+  populateStudent,
+  populateTeacher,
+  resetStore,
+  sanitizeUser,
+} from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { signToken } from '../utils/jwt.js';
@@ -14,6 +19,19 @@ const formatUserResponse = (user, profile = null) => ({
   profile,
 });
 
+const getProfileForUser = (user) => {
+  const store = getStore();
+  if (user.role === 'teacher') {
+    const teacher = store.teachers.find((t) => t.user === user._id);
+    return teacher ? populateTeacher(teacher) : null;
+  }
+  if (user.role === 'student') {
+    const student = store.students.find((s) => s.user === user._id);
+    return student ? populateStudent(student) : null;
+  }
+  return null;
+};
+
 export const login = asyncHandler(async (req, res) => {
   const { email, password } = req.body;
 
@@ -21,8 +39,11 @@ export const login = asyncHandler(async (req, res) => {
     throw new AppError('Email and password are required.', 400);
   }
 
-  const user = await User.findOne({ email: String(email).trim().toLowerCase() }).select('+password');
-  if (!user || !(await user.comparePassword(String(password)))) {
+  const store = getStore();
+  const normalizedEmail = String(email).trim().toLowerCase();
+  const user = store.users.find((u) => u.email === normalizedEmail);
+
+  if (!user || user.password !== String(password)) {
     throw new AppError('Invalid email or password.', 401);
   }
 
@@ -30,21 +51,13 @@ export const login = asyncHandler(async (req, res) => {
     throw new AppError('Your account is deactivated. Please contact an administrator.', 403);
   }
 
-  let profile = null;
-  if (user.role === 'teacher') {
-    profile = await Teacher.findOne({ user: user._id }).populate('department', 'name code');
-  } else if (user.role === 'student') {
-    profile = await Student.findOne({ user: user._id })
-      .populate('department', 'name code')
-      .populate('classId', 'name code semester');
-  }
-
+  const profile = getProfileForUser(user);
   const token = signToken(user);
 
   res.status(200).json({
     success: true,
     token,
-    user: formatUserResponse(user, profile),
+    user: formatUserResponse(sanitizeUser(user), profile),
   });
 });
 
@@ -55,35 +68,36 @@ export const register = asyncHandler(async (req, res) => {
     throw new AppError('Name, email, and password are required.', 400);
   }
 
+  const store = getStore();
   const normalizedEmail = String(email).trim().toLowerCase();
-  const existing = await User.findOne({ email: normalizedEmail });
+  const existing = store.users.find((u) => u.email === normalizedEmail);
   if (existing) {
     throw new AppError('A user with this email already exists.', 409);
   }
 
-  const user = await User.create({
+  const nowIso = new Date().toISOString();
+  const user = {
+    _id: generateId('usr'),
     name: String(name).trim(),
     email: normalizedEmail,
     password: String(password),
     role: role || 'student',
-  });
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.users.push(user);
 
   res.status(201).json({
     success: true,
     message: 'User registered successfully.',
-    user: formatUserResponse(user),
+    user: formatUserResponse(sanitizeUser(user)),
   });
 });
 
 export const getMe = asyncHandler(async (req, res) => {
-  let profile = null;
-  if (req.user.role === 'teacher') {
-    profile = await Teacher.findOne({ user: req.user._id }).populate('department', 'name code');
-  } else if (req.user.role === 'student') {
-    profile = await Student.findOne({ user: req.user._id })
-      .populate('department', 'name code')
-      .populate('classId', 'name code semester');
-  }
+  const profile = getProfileForUser(req.user);
 
   res.status(200).json({
     success: true,
@@ -92,10 +106,23 @@ export const getMe = asyncHandler(async (req, res) => {
 });
 
 export const logout = asyncHandler(async (req, res) => {
-  await User.findByIdAndUpdate(req.user._id, { $inc: { tokenVersion: 1 } });
+  const store = getStore();
+  const user = store.users.find((u) => u._id === req.user._id);
+  if (user) {
+    user.tokenVersion = (user.tokenVersion || 0) + 1;
+    user.updatedAt = new Date().toISOString();
+  }
 
   res.status(200).json({
     success: true,
     message: 'Logged out successfully.',
+  });
+});
+
+export const resetDemoData = asyncHandler(async (req, res) => {
+  resetStore();
+  res.status(200).json({
+    success: true,
+    message: 'Demo data has been restored to its initial state.',
   });
 });

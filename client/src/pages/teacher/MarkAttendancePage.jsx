@@ -2,10 +2,12 @@ import { useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
 import { CalendarCheck2, CheckCircle2, Info } from 'lucide-react';
 import api, { extractErrorMessage } from '../../services/api';
+import { getLocalDateKey } from '../../data/mockData';
 import { useToast } from '../../context/ToastContext';
 import LoadingSpinner from '../../components/LoadingSpinner';
 import EmptyState from '../../components/EmptyState';
 import StatusBadge from '../../components/StatusBadge';
+import ConfirmDialog from '../../components/ConfirmDialog';
 
 const STATUS_OPTIONS = ['Present', 'Absent', 'Late'];
 
@@ -16,7 +18,7 @@ const MarkAttendancePage = () => {
 
   const [classes, setClasses] = useState([]);
   const [classId, setClassId] = useState(initialClassId);
-  const [date, setDate] = useState(() => new Date().toISOString().slice(0, 10));
+  const [date, setDate] = useState(() => getLocalDateKey());
 
   const [students, setStudents] = useState([]);
   const [existingRecords, setExistingRecords] = useState([]);
@@ -24,6 +26,7 @@ const MarkAttendancePage = () => {
   const [loadingClasses, setLoadingClasses] = useState(true);
   const [loadingRoster, setLoadingRoster] = useState(false);
   const [submitting, setSubmitting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
 
   useEffect(() => {
     const loadClasses = async () => {
@@ -87,7 +90,7 @@ const MarkAttendancePage = () => {
     });
   };
 
-  const handleSubmitNew = async (e) => {
+  const handleSubmitNew = (e) => {
     e.preventDefault();
     if (!classId || students.length === 0) return;
 
@@ -96,6 +99,12 @@ const MarkAttendancePage = () => {
       showToast('Attendance for all students on this date is already marked.', 'info');
       return;
     }
+    setConfirmOpen(true);
+  };
+
+  const confirmSubmitAttendance = async () => {
+    const unmarked = students.filter((s) => !draft[s._id]?.attendanceId);
+    if (unmarked.length === 0) return;
 
     setSubmitting(true);
     try {
@@ -108,6 +117,7 @@ const MarkAttendancePage = () => {
           remarks: draft[s._id]?.remarks || '',
         })),
       });
+      setConfirmOpen(false);
       showToast(`Attendance saved for ${unmarked.length} student(s).`);
       await loadRosterAndExisting();
     } catch (err) {
@@ -317,6 +327,17 @@ const MarkAttendancePage = () => {
           )}
         </form>
       )}
+
+      <ConfirmDialog
+        open={confirmOpen}
+        variant="primary"
+        title="Confirm Attendance Submission"
+        message={`Submit attendance for ${students.filter((s) => !draft[s._id]?.attendanceId).length} student(s) on ${date}?`}
+        confirmLabel="Confirm & Submit"
+        loading={submitting}
+        onConfirm={confirmSubmitAttendance}
+        onCancel={() => setConfirmOpen(false)}
+      />
     </div>
   );
 };

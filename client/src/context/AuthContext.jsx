@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import api from '../services/api';
+import { storageService } from '../services/storageService';
 
 const AuthContext = createContext(null);
 
@@ -11,18 +12,11 @@ export const getHomeRouteForRole = (role) => {
 };
 
 export const AuthProvider = ({ children }) => {
-  const [user, setUser] = useState(() => {
-    try {
-      const saved = localStorage.getItem('ams_user');
-      return saved ? JSON.parse(saved) : null;
-    } catch {
-      return null;
-    }
-  });
+  const [user, setUser] = useState(() => storageService.getSessionUser());
   const [loading, setLoading] = useState(true);
 
   const refreshMe = useCallback(async () => {
-    const token = localStorage.getItem('ams_token');
+    const token = storageService.getToken();
     if (!token) {
       setUser(null);
       setLoading(false);
@@ -31,10 +25,9 @@ export const AuthProvider = ({ children }) => {
     try {
       const { data } = await api.get('/auth/me');
       setUser(data.user);
-      localStorage.setItem('ams_user', JSON.stringify(data.user));
+      storageService.setSession(token, data.user);
     } catch {
-      localStorage.removeItem('ams_token');
-      localStorage.removeItem('ams_user');
+      storageService.clearSession();
       setUser(null);
     } finally {
       setLoading(false);
@@ -47,28 +40,31 @@ export const AuthProvider = ({ children }) => {
 
   const login = async (email, password) => {
     const { data } = await api.post('/auth/login', { email, password });
-    localStorage.setItem('ams_token', data.token);
-    localStorage.setItem('ams_user', JSON.stringify(data.user));
+    storageService.setSession(data.token, data.user);
     setUser(data.user);
     return data.user;
   };
 
   const logout = async () => {
     try {
-      if (localStorage.getItem('ams_token')) {
+      if (storageService.getToken()) {
         await api.post('/auth/logout');
       }
     } catch {
       // Ignore logout network error when clearing local state
     } finally {
-      localStorage.removeItem('ams_token');
-      localStorage.removeItem('ams_user');
+      storageService.clearSession();
       setUser(null);
     }
   };
 
+  const resetDemoData = async () => {
+    await api.post('/auth/reset-demo');
+    await refreshMe();
+  };
+
   return (
-    <AuthContext.Provider value={{ user, loading, login, logout, refreshMe }}>
+    <AuthContext.Provider value={{ user, loading, login, logout, refreshMe, resetDemoData }}>
       {children}
     </AuthContext.Provider>
   );

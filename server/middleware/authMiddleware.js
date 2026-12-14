@@ -1,6 +1,4 @@
-import User from '../models/User.js';
-import Teacher from '../models/Teacher.js';
-import Student from '../models/Student.js';
+import { getStore, sanitizeUser } from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { verifyToken } from '../utils/jwt.js';
@@ -19,7 +17,8 @@ export const protect = asyncHandler(async (req, res, next) => {
     throw new AppError('Session expired or invalid token. Please log in again.', 401);
   }
 
-  const user = await User.findById(decoded.id);
+  const store = getStore();
+  const user = store.users.find((u) => u._id === decoded.id);
   if (!user) {
     throw new AppError('User account no longer exists.', 401);
   }
@@ -30,12 +29,12 @@ export const protect = asyncHandler(async (req, res, next) => {
     throw new AppError('Session has been invalidated. Please log in again.', 401);
   }
 
-  req.user = user;
+  req.user = sanitizeUser(user);
 
   if (user.role === 'teacher') {
-    req.teacherProfile = await Teacher.findOne({ user: user._id });
+    req.teacherProfile = store.teachers.find((t) => t.user === user._id) || null;
   } else if (user.role === 'student') {
-    req.studentProfile = await Student.findOne({ user: user._id });
+    req.studentProfile = store.students.find((s) => s.user === user._id) || null;
   }
 
   next();

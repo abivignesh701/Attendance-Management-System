@@ -1,58 +1,43 @@
-import ClassModel from '../models/Class.js';
-import Department from '../models/Department.js';
-import Teacher from '../models/Teacher.js';
-import Student from '../models/Student.js';
-import Attendance from '../models/Attendance.js';
+import {
+  generateId,
+  getStore,
+  populateClass,
+} from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 export const getClasses = asyncHandler(async (req, res) => {
-  const { departmentId, search } = req.query;
-  const filter = {};
+  const { departmentId, teacherId } = req.query;
+  const store = getStore();
 
-  if (departmentId) filter.department = departmentId;
+  let classes = [...store.classes];
 
   if (req.user.role === 'teacher') {
     if (!req.teacherProfile) {
       return res.status(200).json({ success: true, count: 0, classes: [] });
     }
-    filter.teacher = req.teacherProfile._id;
+    classes = classes.filter((c) => c.teacher === req.teacherProfile._id);
   } else if (req.user.role === 'student') {
     if (!req.studentProfile?.classId) {
       return res.status(200).json({ success: true, count: 0, classes: [] });
     }
-    filter._id = req.studentProfile.classId;
+    classes = classes.filter((c) => c._id === req.studentProfile.classId);
+  } else {
+    if (departmentId) classes = classes.filter((c) => c.department === departmentId);
+    if (teacherId) classes = classes.filter((c) => c.teacher === teacherId);
   }
 
-  let classes = await ClassModel.find(filter)
-    .populate('department', 'name code')
-    .populate({
-      path: 'teacher',
-      populate: { path: 'user', select: 'name email' },
-    })
-    .sort({ name: 1 });
-
-  if (search && search.trim()) {
-    const term = search.trim().toLowerCase();
-    classes = classes.filter(
-      (c) =>
-        c.name.toLowerCase().includes(term) ||
-        c.code.toLowerCase().includes(term) ||
-        c.department?.name?.toLowerCase().includes(term)
-    );
-  }
-
-  const enriched = await Promise.all(
-    classes.map(async (cls) => {
-      const studentCount = await Student.countDocuments({ classId: cls._id });
-      return { ...cls.toObject(), studentCount };
-    })
-  );
+  const populated = classes
+    .map((cls) => ({
+      ...populateClass(cls),
+      studentCount: store.students.filter((s) => s.classId === cls._id).length,
+    }))
+    .sort((a, b) => a.name.localeCompare(b.name));
 
   res.status(200).json({
     success: true,
-    count: enriched.length,
-    classes: enriched,
+    count: populated.length,
+    classes: populated,
   });
 });
 
@@ -63,85 +48,101 @@ export const createClass = asyncHandler(async (req, res) => {
     throw new AppError('Class name, code, and department are required.', 400);
   }
 
-  const dept = await Department.findById(departmentId);
+  const store = getStore();
+  const dept = store.departments.find((d) => d._id === departmentId);
   if (!dept) throw new AppError('Selected department not found.', 404);
 
   if (teacherId) {
-    const teacher = await Teacher.findById(teacherId);
+    const teacher = store.teachers.find((t) => t._id === teacherId);
     if (!teacher) throw new AppError('Selected teacher not found.', 404);
   }
 
-  const created = await ClassModel.create({
+  const normalizedCode = String(code).trim().toUpperCase();
+  if (store.classes.some((c) => c.code === normalizedCode)) {
+    throw new AppError('A class with this code already exists.', 409);
+  }
+
+  const nowIso = new Date().toISOString();
+  const cls = {
+    _id: generateId('cls'),
     name: String(name).trim(),
-    code: String(code).trim().toUpperCase(),
+    code: normalizedCode,
     department: departmentId,
     teacher: teacherId || null,
-    semester: semester ? Number(semester) : 1,
+    semester: Number(semester) || 1,
     academicYear: academicYear ? String(academicYear).trim() : '2026-2027',
-  });
-
-  const populated = await ClassModel.findById(created._id)
-    .populate('department', 'name code')
-    .populate({ path: 'teacher', populate: { path: 'user', select: 'name email' } });
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.classes.push(cls);
 
   res.status(201).json({
     success: true,
     message: 'Class created successfully.',
-    classItem: { ...populated.toObject(), studentCount: 0 },
+    classItem: { ...populateClass(cls), studentCount: 0 },
   });
 });
 
 export const updateClass = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name, code, departmentId, teacherId, semester, academicYear } = req.body;
+  const store = getStore();
 
-  const classDoc = await ClassModel.findById(id);
-  if (!classDoc) throw new AppError('Class not found.', 404);
+  const cls = store.classes.find((c) => c._id === id);
+  if (!cls) throw new AppError('Class not found.', 404);
 
   if (departmentId) {
-    const dept = await Department.findById(departmentId);
-    if (!dept) throw new AppError('Selected department not found.', 404);
-    classDoc.department = departmentId;
+    const dept = store.departments.find((d) => d._id === departmentId);
+    if (!dept) throw new AppError('Department not found.', 404);
+    cls.department = departmentId;
   }
 
   if (teacherId !== undefined) {
     if (teacherId) {
-      const teacher = await Teacher.findById(teacherId);
-      if (!teacher) throw new AppError('Selected teacher not found.', 404);
-      classDoc.teacher = teacherId;
+      const teacher = store.teachers.find((t) => t._id === teacherId);
+      if (!teacher) throw new AppError('Teacher not found.', 404);
+      cls.teacher = teacherId;
     } else {
-      classDoc.teacher = null;
+      cls.teacher = null;
     }
   }
 
-  if (name !== undefined) classDoc.name = String(name).trim();
-  if (code !== undefined) classDoc.code = String(code).trim().toUpperCase();
-  if (semester !== undefined) classDoc.semester = Number(semester);
-  if (academicYear !== undefined) classDoc.academicYear = String(academicYear).trim();
-
-  await classDoc.save();
-
-  const populated = await ClassModel.findById(classDoc._id)
-    .populate('department', 'name code')
-    .populate({ path: 'teacher', populate: { path: 'user', select: 'name email' } });
-
-  const studentCount = await Student.countDocuments({ classId: classDoc._id });
+  if (name !== undefined) cls.name = String(name).trim();
+  if (code !== undefined) {
+    const normalizedCode = String(code).trim().toUpperCase();
+    const dup = store.classes.find((c) => c.code === normalizedCode && c._id !== id);
+    if (dup) throw new AppError('A class with this code already exists.', 409);
+    cls.code = normalizedCode;
+  }
+  if (semester !== undefined) cls.semester = Number(semester) || cls.semester;
+  if (academicYear !== undefined) cls.academicYear = String(academicYear).trim();
+  cls.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
     message: 'Class updated successfully.',
-    classItem: { ...populated.toObject(), studentCount },
+    classItem: {
+      ...populateClass(cls),
+      studentCount: store.students.filter((s) => s.classId === cls._id).length,
+    },
   });
 });
 
 export const deleteClass = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const classDoc = await ClassModel.findById(id);
-  if (!classDoc) throw new AppError('Class not found.', 404);
+  const store = getStore();
 
-  await Student.updateMany({ classId: id }, { $set: { classId: null } });
-  await Attendance.deleteMany({ classId: id });
-  await ClassModel.deleteOne({ _id: id });
+  const idx = store.classes.findIndex((c) => c._id === id);
+  if (idx === -1) throw new AppError('Class not found.', 404);
+
+  store.students.forEach((s) => {
+    if (s.classId === id) {
+      s.classId = null;
+      s.updatedAt = new Date().toISOString();
+    }
+  });
+  store.attendance = store.attendance.filter((a) => a.classId !== id);
+  store.classes.splice(idx, 1);
 
   res.status(200).json({
     success: true,
@@ -152,26 +153,33 @@ export const deleteClass = asyncHandler(async (req, res) => {
 export const assignStudentsToClass = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { studentIds } = req.body;
+  const store = getStore();
 
   if (!Array.isArray(studentIds)) {
     throw new AppError('studentIds must be an array.', 400);
   }
 
-  const classDoc = await ClassModel.findById(id);
-  if (!classDoc) throw new AppError('Class not found.', 404);
+  const cls = store.classes.find((c) => c._id === id);
+  if (!cls) throw new AppError('Class not found.', 404);
 
-  if (studentIds.length > 0) {
-    await Student.updateMany(
-      { _id: { $in: studentIds } },
-      { $set: { classId: classDoc._id, department: classDoc.department } }
-    );
-  }
+  const selectedSet = new Set(studentIds.map(String));
+  const nowIso = new Date().toISOString();
 
-  const assignedCount = await Student.countDocuments({ classId: classDoc._id });
+  store.students.forEach((s) => {
+    if (selectedSet.has(s._id)) {
+      s.classId = cls._id;
+      s.department = cls.department;
+      s.semester = cls.semester;
+      s.updatedAt = nowIso;
+    } else if (s.classId === cls._id) {
+      s.classId = null;
+      s.updatedAt = nowIso;
+    }
+  });
 
   res.status(200).json({
     success: true,
-    message: 'Students assigned to class successfully.',
-    assignedCount,
+    message: `Updated student roster for ${cls.name}.`,
+    assignedCount: selectedSet.size,
   });
 });

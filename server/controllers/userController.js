@@ -1,21 +1,23 @@
-import User from '../models/User.js';
-import Teacher from '../models/Teacher.js';
-import Student from '../models/Student.js';
+import { getStore, sanitizeUser } from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 export const getUsers = asyncHandler(async (req, res) => {
   const { role, search } = req.query;
-  const filter = {};
-  if (role && ['admin', 'teacher', 'student'].includes(role)) {
-    filter.role = role;
-  }
+  const store = getStore();
+
+  let users = store.users
+    .filter((u) => !role || u.role === role)
+    .map(sanitizeUser)
+    .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+
   if (search && search.trim()) {
-    const regex = new RegExp(search.trim(), 'i');
-    filter.$or = [{ name: regex }, { email: regex }];
+    const term = search.trim().toLowerCase();
+    users = users.filter(
+      (u) => u.name.toLowerCase().includes(term) || u.email.toLowerCase().includes(term)
+    );
   }
 
-  const users = await User.find(filter).sort({ createdAt: -1 });
   res.status(200).json({
     success: true,
     count: users.length,
@@ -25,57 +27,53 @@ export const getUsers = asyncHandler(async (req, res) => {
 
 export const updateUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, email, role, isActive, password } = req.body;
+  const { name, isActive, role } = req.body;
+  const store = getStore();
 
-  const user = await User.findById(id).select('+password');
-  if (!user) {
-    throw new AppError('User not found.', 404);
-  }
-
-  if (req.user._id.toString() === id && isActive === false) {
-    throw new AppError('You cannot deactivate your own administrator account.', 400);
-  }
+  const user = store.users.find((u) => u._id === id);
+  if (!user) throw new AppError('User not found.', 404);
 
   if (name !== undefined) user.name = String(name).trim();
-  if (email !== undefined) user.email = String(email).trim().toLowerCase();
-  if (role !== undefined) user.role = role;
   if (isActive !== undefined) user.isActive = Boolean(isActive);
-  if (password && String(password).trim().length >= 6) {
-    user.password = String(password);
-  } else if (password && String(password).trim().length > 0) {
-    throw new AppError('Password must be at least 6 characters.', 400);
+  if (role !== undefined && ['admin', 'teacher', 'student'].includes(role)) {
+    user.role = role;
   }
-
-  await user.save();
+  user.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
     message: 'User updated successfully.',
-    user: {
-      _id: user._id,
-      name: user.name,
-      email: user.email,
-      role: user.role,
-      isActive: user.isActive,
-      createdAt: user.createdAt,
-    },
+    user: sanitizeUser(user),
   });
 });
 
 export const deleteUser = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  if (req.user._id.toString() === id) {
-    throw new AppError('You cannot delete your own account.', 400);
+  const store = getStore();
+
+  if (req.user._id === id) {
+    throw new AppError('You cannot delete your own administrator account.', 400);
   }
 
-  const user = await User.findById(id);
-  if (!user) {
-    throw new AppError('User not found.', 404);
+  const idx = store.users.findIndex((u) => u._id === id);
+  if (idx === -1) throw new AppError('User not found.', 404);
+
+  const user = store.users[idx];
+  const student = store.students.find((s) => s.user === user._id);
+  if (student) {
+    store.attendance = store.attendance.filter((a) => a.student !== student._id);
+    store.students = store.students.filter((s) => s._id !== student._id);
   }
 
-  await Teacher.deleteOne({ user: user._id });
-  await Student.deleteOne({ user: user._id });
-  await User.deleteOne({ _id: user._id });
+  const teacher = store.teachers.find((t) => t.user === user._id);
+  if (teacher) {
+    store.classes.forEach((c) => {
+      if (c.teacher === teacher._id) c.teacher = null;
+    });
+    store.teachers = store.teachers.filter((t) => t._id !== teacher._id);
+  }
+
+  store.users.splice(idx, 1);
 
   res.status(200).json({
     success: true,

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
-import { GraduationCap, Pencil, Plus, Search, Trash2 } from 'lucide-react';
+import { Eye, GraduationCap, Pencil, Plus, Search, Trash2 } from 'lucide-react';
 import api, { extractErrorMessage } from '../../services/api';
 import { useToast } from '../../context/ToastContext';
 import LoadingSpinner from '../../components/LoadingSpinner';
@@ -36,6 +36,22 @@ const StudentsPage = () => {
 
   const [deleteTarget, setDeleteTarget] = useState(null);
   const [deleting, setDeleting] = useState(false);
+  const [detailTarget, setDetailTarget] = useState(null);
+  const [detailStats, setDetailStats] = useState(null);
+  const [sortBy, setSortBy] = useState('rollNumber');
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 10;
+
+  const openDetails = async (stu) => {
+    setDetailTarget(stu);
+    setDetailStats(null);
+    try {
+      const { data } = await api.get(`/attendance/student/${stu._id}`);
+      setDetailStats(data.stats);
+    } catch {
+      setDetailStats({ total: 0, present: 0, absent: 0, late: 0, percentage: 0 });
+    }
+  };
 
   const loadData = useCallback(async () => {
     try {
@@ -178,6 +194,17 @@ const StudentsPage = () => {
             </option>
           ))}
         </select>
+        <select
+          className="input-field"
+          value={sortBy}
+          onChange={(e) => {
+            setSortBy(e.target.value);
+            setPage(1);
+          }}
+        >
+          <option value="rollNumber">Sort: Roll Number</option>
+          <option value="name">Sort: Student Name</option>
+        </select>
       </div>
 
       {students.length === 0 ? (
@@ -201,7 +228,16 @@ const StudentsPage = () => {
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 text-sm">
-                {students.map((stu) => (
+                {(() => {
+                  const sorted = [...students].sort((a, b) =>
+                    sortBy === 'name'
+                      ? (a.user?.name || '').localeCompare(b.user?.name || '')
+                      : a.rollNumber.localeCompare(b.rollNumber)
+                  );
+                  const totalPages = Math.max(1, Math.ceil(sorted.length / PAGE_SIZE));
+                  const safePage = Math.min(page, totalPages);
+                  const paged = sorted.slice((safePage - 1) * PAGE_SIZE, safePage * PAGE_SIZE);
+                  return paged.map((stu) => (
                   <tr key={stu._id} className="hover:bg-slate-50/70">
                     <td className="px-5 py-3.5">
                       <p className="font-semibold text-slate-900">{stu.user?.name}</p>
@@ -229,6 +265,15 @@ const StudentsPage = () => {
                       <div className="inline-flex items-center gap-1">
                         <button
                           type="button"
+                          onClick={() => openDetails(stu)}
+                          className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-indigo-600"
+                          aria-label="View student details"
+                          title="View Details"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                        <button
+                          type="button"
                           onClick={() => openEdit(stu)}
                           className="rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-indigo-600"
                           aria-label="Edit student"
@@ -246,10 +291,40 @@ const StudentsPage = () => {
                       </div>
                     </td>
                   </tr>
-                ))}
+                ));
+                })()}
               </tbody>
             </table>
           </div>
+          {students.length > PAGE_SIZE && (
+            <div className="flex items-center justify-between border-t border-slate-200 px-5 py-3 text-xs text-slate-600">
+              <span>
+                Showing {(Math.min(page, Math.ceil(students.length / PAGE_SIZE)) - 1) * PAGE_SIZE + 1}–
+                {Math.min(page * PAGE_SIZE, students.length)} of {students.length} students
+              </span>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-1 text-xs"
+                  disabled={page <= 1}
+                  onClick={() => setPage((p) => Math.max(1, p - 1))}
+                >
+                  Previous
+                </button>
+                <span className="font-semibold">
+                  Page {Math.min(page, Math.ceil(students.length / PAGE_SIZE))} of {Math.ceil(students.length / PAGE_SIZE)}
+                </span>
+                <button
+                  type="button"
+                  className="btn-secondary px-3 py-1 text-xs"
+                  disabled={page >= Math.ceil(students.length / PAGE_SIZE)}
+                  onClick={() => setPage((p) => Math.min(Math.ceil(students.length / PAGE_SIZE), p + 1))}
+                >
+                  Next
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -372,6 +447,58 @@ const StudentsPage = () => {
             </button>
           </div>
         </form>
+      </Modal>
+
+      <Modal
+        open={Boolean(detailTarget)}
+        onClose={() => setDetailTarget(null)}
+        title="Student Profile & Attendance Summary"
+      >
+        {detailTarget && (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-slate-200 bg-slate-50 p-4 space-y-1.5">
+              <div className="flex items-center justify-between">
+                <h4 className="text-base font-bold text-slate-900">{detailTarget.user?.name}</h4>
+                <span className="font-mono text-xs font-bold text-indigo-700 bg-indigo-50 px-2.5 py-1 rounded-md">
+                  {detailTarget.rollNumber}
+                </span>
+              </div>
+              <p className="text-xs text-slate-600">{detailTarget.user?.email}</p>
+              <p className="text-xs text-slate-600">
+                Department: <span className="font-semibold text-slate-800">{detailTarget.department?.name}</span> · Semester {detailTarget.semester}
+              </p>
+              <p className="text-xs text-slate-600">
+                Class: <span className="font-semibold text-slate-800">{detailTarget.classId ? `${detailTarget.classId.name} (${detailTarget.classId.code})` : 'Unassigned'}</span>
+              </p>
+              {detailTarget.phone && (
+                <p className="text-xs text-slate-600">Phone: {detailTarget.phone}</p>
+              )}
+            </div>
+
+            {detailStats ? (
+              <div className="grid grid-cols-4 gap-2 text-center">
+                <div className="rounded-lg border border-slate-200 p-2.5">
+                  <p className="text-[11px] uppercase text-slate-500 font-semibold">Rate</p>
+                  <p className="text-lg font-bold text-indigo-600">{detailStats.percentage}%</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2.5">
+                  <p className="text-[11px] uppercase text-slate-500 font-semibold">Present</p>
+                  <p className="text-lg font-bold text-emerald-600">{detailStats.present}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2.5">
+                  <p className="text-[11px] uppercase text-slate-500 font-semibold">Late</p>
+                  <p className="text-lg font-bold text-amber-600">{detailStats.late}</p>
+                </div>
+                <div className="rounded-lg border border-slate-200 p-2.5">
+                  <p className="text-[11px] uppercase text-slate-500 font-semibold">Absent</p>
+                  <p className="text-lg font-bold text-rose-600">{detailStats.absent}</p>
+                </div>
+              </div>
+            ) : (
+              <p className="text-xs text-slate-500 text-center py-3">Loading attendance summary...</p>
+            )}
+          </div>
+        )}
       </Modal>
 
       <ConfirmDialog

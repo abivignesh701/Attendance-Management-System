@@ -1,49 +1,39 @@
-import Student from '../models/Student.js';
-import Teacher from '../models/Teacher.js';
-import ClassModel from '../models/Class.js';
-import Department from '../models/Department.js';
-import Attendance from '../models/Attendance.js';
+import {
+  getStore,
+  populateAttendance,
+  populateClass,
+  populateStudent,
+} from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 import { getTodayKey } from '../utils/dateUtils.js';
 import {
   buildClassBreakdown,
+  buildDepartmentBreakdown,
   buildMonthlyBreakdown,
   calculateAttendanceStats,
 } from '../services/attendanceService.js';
 
 export const getAdminDashboard = asyncHandler(async (req, res) => {
+  const store = getStore();
   const todayKey = getTodayKey();
 
-  const [
-    totalStudents,
-    totalTeachers,
-    totalClasses,
-    totalDepartments,
-    allAttendance,
-    todayAttendance,
-    classComparison,
-  ] = await Promise.all([
-    Student.countDocuments(),
-    Teacher.countDocuments(),
-    ClassModel.countDocuments(),
-    Department.countDocuments(),
-    Attendance.find().select('status dateKey date').lean(),
-    Attendance.find({ dateKey: todayKey }).select('status').lean(),
-    buildClassBreakdown({}),
-  ]);
+  const allAttendance = store.attendance;
+  const todayAttendance = allAttendance.filter((a) => a.dateKey === todayKey);
 
   const overallStats = calculateAttendanceStats(allAttendance);
   const todayStats = calculateAttendanceStats(todayAttendance);
   const monthlyTrends = buildMonthlyBreakdown(allAttendance);
+  const classComparison = buildClassBreakdown(allAttendance);
+  const departmentComparison = buildDepartmentBreakdown(allAttendance);
 
   res.status(200).json({
     success: true,
     stats: {
-      totalStudents,
-      totalTeachers,
-      totalClasses,
-      totalDepartments,
+      totalStudents: store.students.length,
+      totalTeachers: store.teachers.length,
+      totalClasses: store.classes.length,
+      totalDepartments: store.departments.length,
       overallPercentage: overallStats.percentage,
       totalRecords: overallStats.total,
       presentCount: overallStats.present,
@@ -56,6 +46,7 @@ export const getAdminDashboard = asyncHandler(async (req, res) => {
     },
     monthlyTrends,
     classComparison,
+    departmentComparison,
   });
 });
 
@@ -64,23 +55,24 @@ export const getTeacherDashboard = asyncHandler(async (req, res) => {
     throw new AppError('Teacher profile not found.', 404);
   }
 
+  const store = getStore();
   const todayKey = getTodayKey();
-  const classes = await ClassModel.find({ teacher: req.teacherProfile._id })
-    .populate('department', 'name code')
-    .sort({ name: 1 });
 
-  const classIds = classes.map((c) => c._id);
+  const classes = store.classes
+    .filter((c) => c.teacher === req.teacherProfile._id)
+    .map(populateClass)
+    .sort((a, b) => a.name.localeCompare(b.name));
 
-  const [totalStudents, allAttendance, todayAttendance, classBreakdown] = await Promise.all([
-    Student.countDocuments({ classId: { $in: classIds } }),
-    Attendance.find({ classId: { $in: classIds } }).select('status dateKey date classId').lean(),
-    Attendance.find({ classId: { $in: classIds }, dateKey: todayKey }).select('status').lean(),
-    buildClassBreakdown({ classId: { $in: classIds } }),
-  ]);
+  const classIds = new Set(classes.map((c) => c._id));
+  const totalStudents = store.students.filter((s) => classIds.has(s.classId)).length;
+
+  const allAttendance = store.attendance.filter((a) => classIds.has(a.classId));
+  const todayAttendance = allAttendance.filter((a) => a.dateKey === todayKey);
 
   const overallStats = calculateAttendanceStats(allAttendance);
   const todayStats = calculateAttendanceStats(todayAttendance);
   const monthlyTrends = buildMonthlyBreakdown(allAttendance);
+  const classBreakdown = buildClassBreakdown(allAttendance);
 
   res.status(200).json({
     success: true,
@@ -107,24 +99,22 @@ export const getStudentDashboard = asyncHandler(async (req, res) => {
     throw new AppError('Student profile not found.', 404);
   }
 
-  const student = await Student.findById(req.studentProfile._id)
-    .populate('user', 'name email')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester');
+  const store = getStore();
+  const student = populateStudent(req.studentProfile);
 
-  const records = await Attendance.find({ student: student._id })
-    .populate('classId', 'name code')
-    .populate('markedBy', 'name')
-    .sort({ dateKey: -1 });
+  const rawRecords = store.attendance
+    .filter((a) => a.student === student._id)
+    .sort((a, b) => b.dateKey.localeCompare(a.dateKey));
 
-  const stats = calculateAttendanceStats(records);
-  const monthlySummary = buildMonthlyBreakdown(records);
+  const records = rawRecords.map(populateAttendance);
+  const stats = calculateAttendanceStats(rawRecords);
+  const monthlySummary = buildMonthlyBreakdown(rawRecords);
 
   res.status(200).json({
     success: true,
     student,
     stats,
     monthlySummary,
-    recentAttendance: records.slice(0, 10),
+    recentAttendance: records.slice(0, 12),
   });
 });

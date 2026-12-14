@@ -1,4 +1,4 @@
-import Attendance from '../models/Attendance.js';
+import { getStore } from '../repositories/memoryStore.js';
 
 export const calculateAttendanceStats = (records = []) => {
   const total = records.length;
@@ -12,6 +12,7 @@ export const calculateAttendanceStats = (records = []) => {
     else if (record.status === 'Late') late += 1;
   }
 
+  // Late counts as attended in percentage calculation consistently across the app
   const attended = present + late;
   const percentage = total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0;
 
@@ -22,7 +23,7 @@ export const buildMonthlyBreakdown = (records = []) => {
   const monthMap = new Map();
 
   for (const rec of records) {
-    const monthKey = rec.dateKey ? rec.dateKey.slice(0, 7) : rec.date.toISOString().slice(0, 7);
+    const monthKey = rec.dateKey ? rec.dateKey.slice(0, 7) : String(rec.date).slice(0, 7);
     if (!monthMap.has(monthKey)) {
       monthMap.set(monthKey, { month: monthKey, present: 0, absent: 0, late: 0, total: 0 });
     }
@@ -41,42 +42,67 @@ export const buildMonthlyBreakdown = (records = []) => {
     }));
 };
 
-export const buildClassBreakdown = async (matchFilter = {}) => {
-  const rows = await Attendance.aggregate([
-    { $match: matchFilter },
-    {
-      $group: {
-        _id: '$classId',
-        total: { $sum: 1 },
-        present: { $sum: { $cond: [{ $eq: ['$status', 'Present'] }, 1, 0] } },
-        absent: { $sum: { $cond: [{ $eq: ['$status', 'Absent'] }, 1, 0] } },
-        late: { $sum: { $cond: [{ $eq: ['$status', 'Late'] }, 1, 0] } },
-      },
-    },
-    {
-      $lookup: {
-        from: 'classes',
-        localField: '_id',
-        foreignField: '_id',
-        as: 'classInfo',
-      },
-    },
-    { $unwind: { path: '$classInfo', preserveNullAndEmptyArrays: true } },
-    {
-      $project: {
-        classId: '$_id',
-        className: { $ifNull: ['$classInfo.name', 'Unknown'] },
-        classCode: { $ifNull: ['$classInfo.code', '-'] },
-        total: 1,
-        present: 1,
-        absent: 1,
-        late: 1,
-      },
-    },
-    { $sort: { className: 1 } },
-  ]);
+export const buildClassBreakdown = (records = []) => {
+  const store = getStore();
+  const classMap = new Map();
 
-  return rows.map((row) => ({
+  for (const rec of records) {
+    const cId = typeof rec.classId === 'object' ? rec.classId?._id : rec.classId;
+    if (!cId) continue;
+    if (!classMap.has(cId)) {
+      const cls = store.classes.find((c) => c._id === cId);
+      classMap.set(cId, {
+        classId: cId,
+        className: cls?.name || 'Unknown',
+        classCode: cls?.code || '-',
+        total: 0,
+        present: 0,
+        absent: 0,
+        late: 0,
+      });
+    }
+    const entry = classMap.get(cId);
+    entry.total += 1;
+    if (rec.status === 'Present') entry.present += 1;
+    else if (rec.status === 'Absent') entry.absent += 1;
+    else if (rec.status === 'Late') entry.late += 1;
+  }
+
+  return Array.from(classMap.values())
+    .sort((a, b) => a.className.localeCompare(b.className))
+    .map((row) => ({
+      ...row,
+      percentage: row.total > 0 ? Number((((row.present + row.late) / row.total) * 100).toFixed(1)) : 0,
+    }));
+};
+
+export const buildDepartmentBreakdown = (records = []) => {
+  const store = getStore();
+  const deptMap = new Map();
+
+  for (const dept of store.departments) {
+    deptMap.set(dept._id, {
+      departmentId: dept._id,
+      departmentName: dept.name,
+      departmentCode: dept.code,
+      total: 0,
+      present: 0,
+      absent: 0,
+      late: 0,
+    });
+  }
+
+  for (const rec of records) {
+    const dId = typeof rec.department === 'object' ? rec.department?._id : rec.department;
+    if (!dId || !deptMap.has(dId)) continue;
+    const entry = deptMap.get(dId);
+    entry.total += 1;
+    if (rec.status === 'Present') entry.present += 1;
+    else if (rec.status === 'Absent') entry.absent += 1;
+    else if (rec.status === 'Late') entry.late += 1;
+  }
+
+  return Array.from(deptMap.values()).map((row) => ({
     ...row,
     percentage: row.total > 0 ? Number((((row.present + row.late) / row.total) * 100).toFixed(1)) : 0,
   }));
@@ -121,5 +147,6 @@ export const formatAttendanceCsv = (records = []) => {
         .join(',')
     );
   }
+
   return lines.join('\n');
 };

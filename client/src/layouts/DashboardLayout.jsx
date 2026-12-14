@@ -5,6 +5,8 @@ import {
   BookOpen,
   Building2,
   CalendarCheck2,
+  ChevronLeft,
+  ChevronRight,
   ClipboardCheck,
   FileSpreadsheet,
   GraduationCap,
@@ -12,6 +14,7 @@ import {
   LayoutDashboard,
   LogOut,
   Menu,
+  RotateCcw,
   ShieldCheck,
   UserCheck,
   Users,
@@ -19,6 +22,7 @@ import {
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useToast } from '../context/ToastContext';
+import ConfirmDialog from '../components/ConfirmDialog';
 
 const NAV_BY_ROLE = {
   admin: [
@@ -48,10 +52,13 @@ const NAV_BY_ROLE = {
 };
 
 const DashboardLayout = () => {
-  const { user, logout } = useAuth();
+  const { user, logout, resetDemoData } = useAuth();
   const { showToast } = useToast();
   const navigate = useNavigate();
   const [sidebarOpen, setSidebarOpen] = useState(false);
+  const [collapsed, setCollapsed] = useState(false);
+  const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
+  const [resetting, setResetting] = useState(false);
 
   const navItems = NAV_BY_ROLE[user?.role] || [];
 
@@ -61,7 +68,21 @@ const DashboardLayout = () => {
     navigate('/login');
   };
 
-  const renderLinks = (onItemClick) => (
+  const handleResetDemo = async () => {
+    setResetting(true);
+    try {
+      await resetDemoData();
+      setResetConfirmOpen(false);
+      showToast('Demo dataset restored to initial state.', 'success');
+      window.location.reload();
+    } catch {
+      showToast('Failed to reset demo data.', 'error');
+    } finally {
+      setResetting(false);
+    }
+  };
+
+  const renderLinks = (onItemClick, isCollapsed = false) => (
     <nav className="flex-1 space-y-1 px-3 py-4 overflow-y-auto">
       {navItems.map((item) => {
         const Icon = item.icon;
@@ -71,8 +92,9 @@ const DashboardLayout = () => {
             to={item.to}
             end={item.end}
             onClick={onItemClick}
+            title={isCollapsed ? item.label : undefined}
             className={({ isActive }) =>
-              `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm font-medium transition ${
+              `flex items-center ${isCollapsed ? 'justify-center px-2' : 'gap-3 px-3'} rounded-lg py-2.5 text-sm font-medium transition ${
                 isActive
                   ? 'bg-indigo-600 text-white shadow-sm'
                   : 'text-slate-300 hover:bg-slate-800/80 hover:text-white'
@@ -80,7 +102,7 @@ const DashboardLayout = () => {
             }
           >
             <Icon className="h-4 w-4 shrink-0" />
-            <span>{item.label}</span>
+            {!isCollapsed && <span className="truncate">{item.label}</span>}
           </NavLink>
         );
       })}
@@ -89,26 +111,55 @@ const DashboardLayout = () => {
 
   return (
     <div className="min-h-screen flex bg-slate-50">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-64 lg:flex-col bg-slate-900 text-white shrink-0">
-        <div className="flex h-16 items-center gap-3 border-b border-slate-800 px-5">
-          <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-indigo-600 text-white font-bold">
-            <ShieldCheck className="h-5 w-5" />
+      {/* Desktop Collapsible Sidebar */}
+      <aside
+        className={`hidden lg:flex lg:flex-col bg-slate-900 text-white shrink-0 transition-all duration-200 ${
+          collapsed ? 'lg:w-20' : 'lg:w-64'
+        }`}
+      >
+        <div className="flex h-16 items-center justify-between border-b border-slate-800 px-4">
+          <div className="flex items-center gap-3 overflow-hidden">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-indigo-600 text-white font-bold">
+              <ShieldCheck className="h-5 w-5" />
+            </div>
+            {!collapsed && (
+              <div className="truncate">
+                <p className="text-sm font-bold tracking-tight text-white">AttendFlow</p>
+                <p className="text-[11px] text-slate-400 uppercase tracking-wider">{user?.role} Portal</p>
+              </div>
+            )}
           </div>
-          <div>
-            <p className="text-sm font-bold tracking-tight text-white">AttendFlow</p>
-            <p className="text-[11px] text-slate-400 uppercase tracking-wider">{user?.role} Portal</p>
-          </div>
+          <button
+            type="button"
+            onClick={() => setCollapsed((prev) => !prev)}
+            className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-800 hover:text-white transition"
+            aria-label={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+            title={collapsed ? 'Expand sidebar' : 'Collapse sidebar'}
+          >
+            {collapsed ? <ChevronRight className="h-4 w-4" /> : <ChevronLeft className="h-4 w-4" />}
+          </button>
         </div>
-        {renderLinks()}
-        <div className="border-t border-slate-800 p-4">
+
+        {renderLinks(undefined, collapsed)}
+
+        <div className="border-t border-slate-800 p-3 space-y-1">
+          <button
+            type="button"
+            onClick={() => setResetConfirmOpen(true)}
+            title={collapsed ? 'Reset Demo Data' : undefined}
+            className={`flex w-full items-center ${collapsed ? 'justify-center px-2' : 'gap-3 px-3'} rounded-lg py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition`}
+          >
+            <RotateCcw className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Reset Demo Data</span>}
+          </button>
           <button
             type="button"
             onClick={handleLogout}
-            className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition"
+            title={collapsed ? 'Sign out' : undefined}
+            className={`flex w-full items-center ${collapsed ? 'justify-center px-2' : 'gap-3 px-3'} rounded-lg py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white transition`}
           >
-            <LogOut className="h-4 w-4" />
-            <span>Sign out</span>
+            <LogOut className="h-4 w-4 shrink-0" />
+            {!collapsed && <span>Sign out</span>}
           </button>
         </div>
       </aside>
@@ -134,7 +185,18 @@ const DashboardLayout = () => {
               </button>
             </div>
             {renderLinks(() => setSidebarOpen(false))}
-            <div className="border-t border-slate-800 p-4">
+            <div className="border-t border-slate-800 p-4 space-y-1">
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarOpen(false);
+                  setResetConfirmOpen(true);
+                }}
+                className="flex w-full items-center gap-3 rounded-lg px-3 py-2 text-sm font-medium text-slate-300 hover:bg-slate-800 hover:text-white"
+              >
+                <RotateCcw className="h-4 w-4" />
+                <span>Reset Demo Data</span>
+              </button>
               <button
                 type="button"
                 onClick={handleLogout}
@@ -188,6 +250,16 @@ const DashboardLayout = () => {
           <Outlet />
         </main>
       </div>
+
+      <ConfirmDialog
+        open={resetConfirmOpen}
+        onCancel={() => setResetConfirmOpen(false)}
+        onConfirm={handleResetDemo}
+        loading={resetting}
+        title="Reset Demo Data"
+        message="This will restore all departments, teachers, classes, students, and attendance records to the initial sample dataset. Any local changes will be replaced."
+        confirmLabel="Reset Dataset"
+      />
     </div>
   );
 };

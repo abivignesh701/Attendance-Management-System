@@ -6,9 +6,9 @@ import { useToast } from '../context/ToastContext';
 import { extractErrorMessage } from '../services/api';
 
 const DEMO_ACCOUNTS = [
-  { role: 'Admin', email: 'admin@campus.edu', password: 'Password@123' },
-  { role: 'Teacher', email: 'teacher@campus.edu', password: 'Password@123' },
-  { role: 'Student', email: 'student@campus.edu', password: 'Password@123' },
+  { role: 'Admin', email: 'admin@campus.edu', password: 'Admin@123' },
+  { role: 'Teacher', email: 'teacher@campus.edu', password: 'Teacher@123' },
+  { role: 'Student', email: 'student@campus.edu', password: 'Student@123' },
 ];
 
 const LoginPage = () => {
@@ -50,15 +50,15 @@ const LoginPage = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 px-4 py-12">
+    <div className="min-h-screen flex items-center justify-center bg-slate-950 px-4 py-12">
       <div className="w-full max-w-md space-y-6">
         <div className="text-center text-white">
-          <div className="mx-auto mb-4 flex h-14 w-14 items-center justify-center rounded-2xl bg-indigo-600 shadow-lg shadow-indigo-600/30">
-            <ShieldCheck className="h-7 w-7" />
+          <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-xl bg-indigo-600 shadow-lg shadow-indigo-600/25">
+            <ShieldCheck className="h-6 w-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight">AttendFlow</h1>
-          <p className="mt-1.5 text-sm text-slate-300">
-            Sign in to access your role-based attendance workspace
+          <h1 className="text-xl font-bold tracking-tight">AttendFlow</h1>
+          <p className="mt-1 text-sm text-slate-400">
+            College Attendance &amp; Analytics Platform
           </p>
         </div>
 
@@ -123,7 +123,7 @@ const LoginPage = () => {
 
           <div className="mt-6 border-t border-slate-200 pt-5">
             <p className="text-xs font-semibold uppercase tracking-wide text-slate-500 mb-2.5">
-              Seeded Demo Accounts (Quick Fill)
+              Demo Accounts (Quick Fill)
             </p>
             <div className="grid grid-cols-3 gap-2">
               {DEMO_ACCOUNTS.map((acc) => (
@@ -140,6 +140,17 @@ const LoginPage = () => {
                   {acc.role}
                 </button>
               ))}
+            </div>
+            <div className="mt-3 rounded-lg bg-slate-50 border border-slate-200/80 p-2.5 text-[11px] text-slate-500 space-y-0.5">
+              {DEMO_ACCOUNTS.map((acc) => (
+                <div key={acc.role} className="flex justify-between">
+                  <span className="font-medium text-slate-700">{acc.role}:</span>
+                  <span className="font-mono">{acc.email} / {acc.password}</span>
+                </div>
+              ))}
+              <p className="pt-1 text-[10px] text-slate-400">
+                Demo mode uses localStorage persistence — not for production authentication.
+              </p>
             </div>
           </div>
         </div>

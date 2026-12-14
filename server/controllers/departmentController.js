@@ -1,48 +1,47 @@
-import Department from '../models/Department.js';
-import ClassModel from '../models/Class.js';
-import Teacher from '../models/Teacher.js';
-import Student from '../models/Student.js';
+import { generateId, getStore } from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 export const getDepartments = asyncHandler(async (req, res) => {
-  const departments = await Department.find().sort({ name: 1 });
-
-  const enriched = await Promise.all(
-    departments.map(async (dept) => {
-      const [studentCount, teacherCount, classCount] = await Promise.all([
-        Student.countDocuments({ department: dept._id }),
-        Teacher.countDocuments({ department: dept._id }),
-        ClassModel.countDocuments({ department: dept._id }),
-      ]);
-      return {
-        ...dept.toObject(),
-        studentCount,
-        teacherCount,
-        classCount,
-      };
-    })
-  );
+  const store = getStore();
+  const departments = [...store.departments].sort((a, b) => a.name.localeCompare(b.name));
 
   res.status(200).json({
     success: true,
-    count: enriched.length,
-    departments: enriched,
+    count: departments.length,
+    departments,
   });
 });
 
 export const createDepartment = asyncHandler(async (req, res) => {
   const { name, code, headOfDepartment, description } = req.body;
+
   if (!name || !code) {
     throw new AppError('Department name and code are required.', 400);
   }
 
-  const department = await Department.create({
-    name: String(name).trim(),
-    code: String(code).trim().toUpperCase(),
+  const store = getStore();
+  const normalizedCode = String(code).trim().toUpperCase();
+  const normalizedName = String(name).trim();
+
+  const duplicate = store.departments.find(
+    (d) => d.code === normalizedCode || d.name.toLowerCase() === normalizedName.toLowerCase()
+  );
+  if (duplicate) {
+    throw new AppError('A department with this name or code already exists.', 409);
+  }
+
+  const nowIso = new Date().toISOString();
+  const department = {
+    _id: generateId('dept'),
+    name: normalizedName,
+    code: normalizedCode,
     headOfDepartment: headOfDepartment ? String(headOfDepartment).trim() : '',
     description: description ? String(description).trim() : '',
-  });
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.departments.push(department);
 
   res.status(201).json({
     success: true,
@@ -54,8 +53,9 @@ export const createDepartment = asyncHandler(async (req, res) => {
 export const updateDepartment = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { name, code, headOfDepartment, description } = req.body;
+  const store = getStore();
 
-  const department = await Department.findById(id);
+  const department = store.departments.find((d) => d._id === id);
   if (!department) {
     throw new AppError('Department not found.', 404);
   }
@@ -64,8 +64,7 @@ export const updateDepartment = asyncHandler(async (req, res) => {
   if (code !== undefined) department.code = String(code).trim().toUpperCase();
   if (headOfDepartment !== undefined) department.headOfDepartment = String(headOfDepartment).trim();
   if (description !== undefined) department.description = String(description).trim();
-
-  await department.save();
+  department.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
@@ -76,25 +75,25 @@ export const updateDepartment = asyncHandler(async (req, res) => {
 
 export const deleteDepartment = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const department = await Department.findById(id);
-  if (!department) {
+  const store = getStore();
+
+  const idx = store.departments.findIndex((d) => d._id === id);
+  if (idx === -1) {
     throw new AppError('Department not found.', 404);
   }
 
-  const [hasStudents, hasTeachers, hasClasses] = await Promise.all([
-    Student.exists({ department: id }),
-    Teacher.exists({ department: id }),
-    ClassModel.exists({ department: id }),
-  ]);
+  const hasStudents = store.students.some((s) => s.department === id);
+  const hasTeachers = store.teachers.some((t) => t.department === id);
+  const hasClasses = store.classes.some((c) => c.department === id);
 
   if (hasStudents || hasTeachers || hasClasses) {
     throw new AppError(
-      'Cannot delete department while students, teachers, or classes are assigned to it.',
+      'Cannot delete department while teachers, classes, or students are still assigned to it.',
       400
     );
   }
 
-  await Department.deleteOne({ _id: id });
+  store.departments.splice(idx, 1);
 
   res.status(200).json({
     success: true,

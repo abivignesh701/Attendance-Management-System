@@ -1,45 +1,46 @@
-import User from '../models/User.js';
-import Student from '../models/Student.js';
-import Department from '../models/Department.js';
-import ClassModel from '../models/Class.js';
-import Attendance from '../models/Attendance.js';
+import {
+  generateId,
+  getStore,
+  populateStudent,
+} from '../repositories/memoryStore.js';
 import AppError from '../utils/AppError.js';
 import asyncHandler from '../utils/asyncHandler.js';
 
 export const getStudents = asyncHandler(async (req, res) => {
   const { departmentId, classId, search, page = 1, limit = 100 } = req.query;
-  const filter = {};
+  const store = getStore();
 
-  if (departmentId) filter.department = departmentId;
-  if (classId) filter.classId = classId;
+  let filtered = [...store.students];
 
   if (req.user.role === 'teacher') {
     if (!req.teacherProfile) {
       return res.status(200).json({ success: true, count: 0, total: 0, students: [] });
     }
-    const assignedClasses = await ClassModel.find({ teacher: req.teacherProfile._id }).select('_id');
-    const allowedClassIds = assignedClasses.map((c) => c._id.toString());
+    const allowedClassIds = store.classes
+      .filter((c) => c.teacher === req.teacherProfile._id)
+      .map((c) => c._id);
 
     if (classId) {
       if (!allowedClassIds.includes(String(classId))) {
         throw new AppError('You are not assigned to this class.', 403);
       }
-      filter.classId = classId;
+      filtered = filtered.filter((s) => s.classId === classId);
     } else {
-      filter.classId = { $in: allowedClassIds };
+      filtered = filtered.filter((s) => allowedClassIds.includes(s.classId));
     }
   } else if (req.user.role === 'student') {
     if (!req.studentProfile) {
       throw new AppError('Student profile not found.', 404);
     }
-    filter._id = req.studentProfile._id;
+    filtered = filtered.filter((s) => s._id === req.studentProfile._id);
+  } else {
+    if (departmentId) filtered = filtered.filter((s) => s.department === departmentId);
+    if (classId) filtered = filtered.filter((s) => s.classId === classId);
   }
 
-  let students = await Student.find(filter)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester')
-    .sort({ rollNumber: 1 });
+  let students = filtered
+    .map(populateStudent)
+    .sort((a, b) => a.rollNumber.localeCompare(b.rollNumber));
 
   if (search && search.trim()) {
     const term = search.trim().toLowerCase();
@@ -68,25 +69,19 @@ export const getStudents = asyncHandler(async (req, res) => {
 
 export const getStudentById = asyncHandler(async (req, res) => {
   const { id } = req.params;
+  const store = getStore();
 
-  if (req.user.role === 'student' && req.studentProfile?._id.toString() !== id) {
+  if (req.user.role === 'student' && req.studentProfile?._id !== id) {
     throw new AppError('You can only view your own student profile.', 403);
   }
 
-  const student = await Student.findById(id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester');
-
-  if (!student) {
-    throw new AppError('Student not found.', 404);
-  }
+  const raw = store.students.find((s) => s._id === id);
+  if (!raw) throw new AppError('Student not found.', 404);
 
   if (req.user.role === 'teacher') {
-    const assigned = await ClassModel.exists({
-      _id: student.classId?._id,
-      teacher: req.teacherProfile?._id,
-    });
+    const assigned = store.classes.some(
+      (c) => c._id === raw.classId && c.teacher === req.teacherProfile?._id
+    );
     if (!assigned) {
       throw new AppError('You are not authorized to view this student.', 403);
     }
@@ -94,7 +89,7 @@ export const getStudentById = asyncHandler(async (req, res) => {
 
   res.status(200).json({
     success: true,
-    student,
+    student: populateStudent(raw),
   });
 });
 
@@ -105,121 +100,126 @@ export const createStudent = asyncHandler(async (req, res) => {
     throw new AppError('Name, email, password, roll number, and department are required.', 400);
   }
 
-  const dept = await Department.findById(departmentId);
+  const store = getStore();
+  const dept = store.departments.find((d) => d._id === departmentId);
   if (!dept) throw new AppError('Selected department not found.', 404);
 
   if (classId) {
-    const cls = await ClassModel.findById(classId);
+    const cls = store.classes.find((c) => c._id === classId);
     if (!cls) throw new AppError('Selected class not found.', 404);
   }
 
   const normalizedEmail = String(email).trim().toLowerCase();
-  if (await User.exists({ email: normalizedEmail })) {
+  if (store.users.some((u) => u.email === normalizedEmail)) {
     throw new AppError('A user with this email already exists.', 409);
   }
 
   const normalizedRoll = String(rollNumber).trim().toUpperCase();
-  if (await Student.exists({ rollNumber: normalizedRoll })) {
+  if (store.students.some((s) => s.rollNumber === normalizedRoll)) {
     throw new AppError('A student with this roll number already exists.', 409);
   }
 
-  const user = await User.create({
+  const nowIso = new Date().toISOString();
+  const user = {
+    _id: generateId('usr'),
     name: String(name).trim(),
     email: normalizedEmail,
     password: String(password),
     role: 'student',
-  });
+    isActive: true,
+    tokenVersion: 0,
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.users.push(user);
 
-  let student;
-  try {
-    student = await Student.create({
-      user: user._id,
-      rollNumber: normalizedRoll,
-      department: departmentId,
-      classId: classId || null,
-      semester: semester ? Number(semester) : 1,
-      phone: phone ? String(phone).trim() : '',
-    });
-  } catch (err) {
-    await User.deleteOne({ _id: user._id });
-    throw err;
-  }
-
-  const populated = await Student.findById(student._id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester');
+  const student = {
+    _id: generateId('stu'),
+    user: user._id,
+    rollNumber: normalizedRoll,
+    department: departmentId,
+    classId: classId || null,
+    semester: Number(semester) || 1,
+    phone: phone ? String(phone).trim() : '',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+  store.students.push(student);
 
   res.status(201).json({
     success: true,
     message: 'Student created successfully.',
-    student: populated,
+    student: populateStudent(student),
   });
 });
 
 export const updateStudent = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const { name, email, rollNumber, departmentId, classId, semester, phone, isActive, password } = req.body;
+  const { name, email, rollNumber, departmentId, classId, semester, phone, isActive } = req.body;
+  const store = getStore();
 
-  const student = await Student.findById(id);
+  const student = store.students.find((s) => s._id === id);
   if (!student) throw new AppError('Student not found.', 404);
 
-  const user = await User.findById(student.user).select('+password');
-  if (!user) throw new AppError('Linked user account not found.', 404);
-
   if (departmentId) {
-    const dept = await Department.findById(departmentId);
-    if (!dept) throw new AppError('Selected department not found.', 404);
+    const dept = store.departments.find((d) => d._id === departmentId);
+    if (!dept) throw new AppError('Department not found.', 404);
     student.department = departmentId;
   }
 
   if (classId !== undefined) {
     if (classId) {
-      const cls = await ClassModel.findById(classId);
-      if (!cls) throw new AppError('Selected class not found.', 404);
+      const cls = store.classes.find((c) => c._id === classId);
+      if (!cls) throw new AppError('Class not found.', 404);
       student.classId = classId;
     } else {
       student.classId = null;
     }
   }
 
-  if (name !== undefined) user.name = String(name).trim();
-  if (email !== undefined) user.email = String(email).trim().toLowerCase();
-  if (isActive !== undefined) user.isActive = Boolean(isActive);
-  if (password && String(password).trim().length > 0) {
-    if (String(password).trim().length < 6) {
-      throw new AppError('Password must be at least 6 characters.', 400);
+  const user = store.users.find((u) => u._id === student.user);
+  if (user) {
+    if (name !== undefined) user.name = String(name).trim();
+    if (email !== undefined) {
+      const normalizedEmail = String(email).trim().toLowerCase();
+      const dup = store.users.find((u) => u.email === normalizedEmail && u._id !== user._id);
+      if (dup) throw new AppError('Email is already in use.', 409);
+      user.email = normalizedEmail;
     }
-    user.password = String(password);
+    if (isActive !== undefined) user.isActive = Boolean(isActive);
+    user.updatedAt = new Date().toISOString();
   }
 
-  if (rollNumber !== undefined) student.rollNumber = String(rollNumber).trim().toUpperCase();
-  if (semester !== undefined) student.semester = Number(semester);
+  if (rollNumber !== undefined) {
+    const normalizedRoll = String(rollNumber).trim().toUpperCase();
+    const dupRoll = store.students.find((s) => s.rollNumber === normalizedRoll && s._id !== id);
+    if (dupRoll) throw new AppError('Roll number already exists.', 409);
+    student.rollNumber = normalizedRoll;
+  }
+  if (semester !== undefined) student.semester = Number(semester) || student.semester;
   if (phone !== undefined) student.phone = String(phone).trim();
-
-  await user.save();
-  await student.save();
-
-  const populated = await Student.findById(student._id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester');
+  student.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
     message: 'Student updated successfully.',
-    student: populated,
+    student: populateStudent(student),
   });
 });
 
 export const deleteStudent = asyncHandler(async (req, res) => {
   const { id } = req.params;
-  const student = await Student.findById(id);
-  if (!student) throw new AppError('Student not found.', 404);
+  const store = getStore();
 
-  await Attendance.deleteMany({ student: student._id });
-  await Student.deleteOne({ _id: student._id });
-  await User.deleteOne({ _id: student.user });
+  const idx = store.students.findIndex((s) => s._id === id);
+  if (idx === -1) throw new AppError('Student not found.', 404);
+
+  const student = store.students[idx];
+  store.attendance = store.attendance.filter((a) => a.student !== student._id);
+  store.students.splice(idx, 1);
+
+  const userIdx = store.users.findIndex((u) => u._id === student.user);
+  if (userIdx !== -1) store.users.splice(userIdx, 1);
 
   res.status(200).json({
     success: true,
@@ -230,29 +230,26 @@ export const deleteStudent = asyncHandler(async (req, res) => {
 export const assignClassToStudent = asyncHandler(async (req, res) => {
   const { id } = req.params;
   const { classId } = req.body;
+  const store = getStore();
 
-  const student = await Student.findById(id);
+  const student = store.students.find((s) => s._id === id);
   if (!student) throw new AppError('Student not found.', 404);
 
   if (classId) {
-    const cls = await ClassModel.findById(classId);
+    const cls = store.classes.find((c) => c._id === classId);
     if (!cls) throw new AppError('Class not found.', 404);
     student.classId = cls._id;
     student.department = cls.department;
+    student.semester = cls.semester;
   } else {
     student.classId = null;
   }
 
-  await student.save();
-
-  const populated = await Student.findById(student._id)
-    .populate('user', 'name email role isActive')
-    .populate('department', 'name code')
-    .populate('classId', 'name code semester');
+  student.updatedAt = new Date().toISOString();
 
   res.status(200).json({
     success: true,
     message: 'Student class assignment updated.',
-    student: populated,
+    student: populateStudent(student),
   });
 });

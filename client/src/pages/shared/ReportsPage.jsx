@@ -279,9 +279,44 @@ const ReportsPage = () => {
             </div>
           </div>
 
+          {isAdmin && report.departmentBreakdown?.length > 0 && (
+            <div className="card overflow-hidden">
+              <div className="border-b border-slate-200 px-5 py-4">
+                <h3 className="text-base font-bold text-slate-900">Department-Wise Breakdown</h3>
+              </div>
+              <div className="overflow-x-auto">
+                <table className="w-full text-left border-collapse text-sm">
+                  <thead>
+                    <tr className="border-b border-slate-200 bg-slate-50 text-[11px] font-bold uppercase text-slate-500">
+                      <th className="px-5 py-3">Department</th>
+                      <th className="px-5 py-3">Present</th>
+                      <th className="px-5 py-3">Late</th>
+                      <th className="px-5 py-3">Absent</th>
+                      <th className="px-5 py-3 text-right">Attendance %</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {report.departmentBreakdown.map((d) => (
+                      <tr key={d.departmentId}>
+                        <td className="px-5 py-3 font-semibold text-slate-900">
+                          {d.departmentName} ({d.departmentCode})
+                        </td>
+                        <td className="px-5 py-3 text-emerald-700 font-medium">{d.present}</td>
+                        <td className="px-5 py-3 text-amber-700 font-medium">{d.late}</td>
+                        <td className="px-5 py-3 text-rose-700 font-medium">{d.absent}</td>
+                        <td className="px-5 py-3 text-right font-bold text-slate-900">{d.percentage}%</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
+
           <div className="card overflow-hidden">
-            <div className="border-b border-slate-200 px-5 py-4">
+            <div className="border-b border-slate-200 px-5 py-4 flex items-center justify-between">
               <h3 className="text-base font-bold text-slate-900">Individual Student Reports</h3>
+              <span className="text-xs text-slate-500">Below 75% highlighted in red</span>
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-left border-collapse text-sm">
